@@ -1,0 +1,13 @@
+{
+  "catalogPublishingEnabled": true,
+  "rules": [
+    {
+      "name": "order-id-not-null",
+      "description": "Every refund record must reference a valid order_id.",
+      "column": "order_id",
+      "dimension": "COMPLETENESS",
+      "threshold": 1.0,
+      "nonNullExpectation": {}
+    }
+  ]
+}

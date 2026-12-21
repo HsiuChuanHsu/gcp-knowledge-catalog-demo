@@ -1,0 +1,70 @@
+{
+  "name": "data_governance_template",
+  "type": "record",
+  "recordFields": [
+    {
+      "name": "owner_team",
+      "type": "string",
+      "index": 1,
+      "constraints": {
+        "required": true
+      },
+      "annotations": {
+        "displayName": "Owner Team",
+        "description": "Team responsible for maintaining and certifying this data asset."
+      }
+    },
+    {
+      "name": "certification",
+      "type": "enum",
+      "index": 2,
+      "constraints": {
+        "required": true
+      },
+      "annotations": {
+        "displayName": "Certification Status",
+        "description": "Lifecycle governance status for analytics and AI consumption."
+      },
+      "enumValues": [
+        {
+          "name": "APPROVED",
+          "index": 1
+        },
+        {
+          "name": "DRAFT",
+          "index": 2
+        },
+        {
+          "name": "DEPRECATED",
+          "index": 3
+        }
+      ]
+    },
+    {
+      "name": "pii_level",
+      "type": "enum",
+      "index": 3,
+      "constraints": {
+        "required": true
+      },
+      "annotations": {
+        "displayName": "PII Classification",
+        "description": "Data sensitivity classification enforced by Knowledge Catalog schema validation."
+      },
+      "enumValues": [
+        {
+          "name": "PUBLIC",
+          "index": 1
+        },
+        {
+          "name": "INTERNAL",
+          "index": 2
+        },
+        {
+          "name": "CONFIDENTIAL",
+          "index": 3
+        }
+      ]
+    }
+  ]
+}
