@@ -3,6 +3,7 @@
 !.env.example
 *.local.json
 mcp-config.local.json
+.demo-state/
 .DS_Store
 __pycache__/
 *.pyc

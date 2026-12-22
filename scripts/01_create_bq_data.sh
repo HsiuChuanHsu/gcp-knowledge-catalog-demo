@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Phase 1 (EP1): Create BigQuery dataset & 6 demo tables using relative "yesterday"
-# dates, verify exact revenue sums, and measure Knowledge Catalog & Data Lineage
-# indexing latencies.
+# Phase 1 (EP1): Pre-flight ownership check, create BigQuery dataset & 6 demo tables
+# using relative "yesterday" dates, record table ownership in manifest, verify exact
+# revenue sums, and measure Knowledge Catalog & Data Lineage indexing latencies.
 
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -10,43 +10,125 @@ source "${SCRIPT_DIR}/lib/common.sh"
 
 init_defaults
 require_cmd gcloud bq curl jq
-require_project_id
+
+usage() {
+  cat <<'EOF'
+Usage: ./scripts/01_create_bq_data.sh --project-id <PROJECT_ID> [OPTIONS]
+
+Options:
+  --project-id <id>   Target GCP project ID (required via CLI; must have verified Phase 0 manifest)
+  --region <region>   Region (default: us-central1)
+  --dataset <name>    BigQuery dataset name (default: ecommerce_demo)
+  --dry-run           Print planned actions without writing BigQuery resources
+  -h, --help          Show this help
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --project-id) CLI_PROJECT_ID="$2"; shift 2 ;;
+    --region)     REGION="$2"; shift 2 ;;
+    --dataset)    DATASET="$2"; shift 2 ;;
+    --dry-run)    DRY_RUN="true"; shift ;;
+    -h|--help)    usage; exit 0 ;;
+    *) die "Unknown argument: $1" ;;
+  esac
+done
+
+require_cli_project_id
+
+EXPECTED_TABLES=(
+  "raw_orders"
+  "raw_refunds"
+  "orders_gross"
+  "orders_net"
+  "settlements"
+  "orders_ask_kevin"
+)
 
 log_step "Phase 1 (EP1): BigQuery Demo Dataset, 6 Tables & Lineage/Catalog Verification"
 
-# 1. Create dataset locked to REGION
+# 0. Strict ownership verification & pre-flight check BEFORE the very first write!
+DATASET_EXISTS="false"
+if [[ "${DRY_RUN}" != "true" ]]; then
+  manifest_verify "${PROJECT_ID}" "${REGION}" "${DATASET}"
+  OWNERSHIP_MODE="$(manifest_get "${PROJECT_ID}" '.ownership_mode')"
+  DATASET_OWNED="$(manifest_get "${PROJECT_ID}" 'if .dataset_created_by_demo == true then "true" else "false" end')"
+
+  log_info "Pre-flight ownership check on dataset '${PROJECT_ID}:${DATASET}' and all 6 target tables..."
+  if DS_JSON="$(bq --project_id="${PROJECT_ID}" show --format=json "${PROJECT_ID}:${DATASET}" 2>/dev/null)"; then
+    DATASET_EXISTS="true"
+    DS_LOC="$(echo "${DS_JSON}" | jq -r '.location // empty')"
+    if [[ "$(echo "${DS_LOC}" | tr '[:upper:]' '[:lower:]')" != "$(echo "${REGION}" | tr '[:upper:]' '[:lower:]')" ]]; then
+      die "Pre-flight ABORT: Existing dataset '${PROJECT_ID}:${DATASET}' is in location '${DS_LOC}', which does not match requested region '${REGION}'. No writes performed."
+    fi
+    if [[ "${DATASET_OWNED}" != "true" && "${OWNERSHIP_MODE}" == "dedicated" ]]; then
+      die "Pre-flight ABORT: Dataset '${PROJECT_ID}:${DATASET}' already exists in dedicated project '${PROJECT_ID}', but manifest has dataset_created_by_demo=false. Refusing to modify untracked dataset."
+    fi
+
+    # Check ALL 6 target tables before creating or replacing ANY single table
+    CONFLICTS=()
+    for tbl in "${EXPECTED_TABLES[@]}"; do
+      if bq --project_id="${PROJECT_ID}" show --format=none "${PROJECT_ID}:${DATASET}.${tbl}" >/dev/null 2>&1; then
+        if ! manifest_owns_resource "${PROJECT_ID}" "tables" "${tbl}" "${PROJECT_ID}.${DATASET}.${tbl}"; then
+          CONFLICTS+=("${PROJECT_ID}.${DATASET}.${tbl}")
+        fi
+      fi
+    done
+
+    if (( ${#CONFLICTS[@]} > 0 )); then
+      die "Pre-flight ABORT before first write: Found pre-existing non-demo table(s) with conflicting names: ${CONFLICTS[*]}. Existing data was NOT modified."
+    fi
+
+    if [[ "${DATASET_OWNED}" == "true" ]]; then
+      log_ok "Pre-flight PASSED: Demo-owned dataset and tables verified for safe rerun."
+    else
+      log_ok "Pre-flight PASSED: Reusing pre-existing shared dataset '${DATASET}' (dataset_created_by_demo=false); zero conflicting demo tables found."
+    fi
+  else
+    log_ok "Pre-flight PASSED: Dataset '${DATASET}' does not exist yet; safe to create."
+  fi
+fi
+
+# 1. Create dataset locked to REGION (if not already present)
 log_info "Ensuring BigQuery dataset '${PROJECT_ID}:${DATASET}' in '${REGION}'..."
 if [[ "${DRY_RUN}" == "true" ]]; then
   log_info "[DRY-RUN] bq --project_id=${PROJECT_ID} mk --dataset --location=${REGION} ${PROJECT_ID}:${DATASET}"
 else
-  if bq --project_id="${PROJECT_ID}" show --format=none "${PROJECT_ID}:${DATASET}" >/dev/null 2>&1; then
-    log_ok "Dataset '${DATASET}' already exists."
+  if [[ "${DATASET_EXISTS}" == "true" ]]; then
+    log_ok "Dataset '${DATASET}' already exists (ownership preserved)."
   else
     bq --project_id="${PROJECT_ID}" mk --dataset \
       --location="${REGION}" \
       --description="GCP Knowledge Catalog hands-on demo dataset (Three Revenues scenario)" \
       "${PROJECT_ID}:${DATASET}" >/dev/null
-    log_ok "Created dataset '${PROJECT_ID}:${DATASET}' in ${REGION}."
+    manifest_set_dataset_owned "${PROJECT_ID}" true
+    log_ok "Created dataset '${PROJECT_ID}:${DATASET}' in ${REGION} (recorded dataset_created_by_demo=true)."
   fi
 fi
 
-bq_run_sql() {
-  local label="$1"
-  local sql="$2"
+bq_create_owned_table() {
+  local table_name="$1"
+  local label="$2"
+  local sql="$3"
   log_info "Running SQL: ${label}"
   if [[ "${DRY_RUN}" == "true" ]]; then
     log_info "[DRY-RUN] ${sql}"
     return 0
   fi
-  bq --project_id="${PROJECT_ID}" --location="${REGION}" query \
+  local out
+  if ! out="$(bq --project_id="${PROJECT_ID}" --location="${REGION}" query \
     --use_legacy_sql=false \
     --nouse_cache \
     --quiet \
-    "${sql}" >/dev/null
+    "${sql}" 2>&1)"; then
+    die "BigQuery query failed for '${table_name}': ${out}"
+  fi
+  manifest_record_resource "${PROJECT_ID}" "tables" "${table_name}" "${PROJECT_ID}.${DATASET}.${table_name}"
 }
 
 # 2. Build all 6 tables with DATE_SUB(CURRENT_DATE(), INTERVAL 1 DAY)
-bq_run_sql "Create raw_orders (5 orders, gross=\$1,000,000, platform_fee=\$40,000)" "
+bq_create_owned_table "raw_orders" "Create raw_orders (5 orders, gross=\$1,000,000, platform_fee=\$40,000)" "
 CREATE OR REPLACE TABLE \`${PROJECT_ID}.${DATASET}.raw_orders\` AS
 SELECT * FROM UNNEST([
   STRUCT('ORD-001' AS order_id, 'CUST-01' AS customer_id, DATE_SUB(CURRENT_DATE(), INTERVAL 1 DAY) AS order_date, 300000 AS gross_amount, 12000 AS platform_fee, 'COMPLETED' AS status),
@@ -57,7 +139,7 @@ SELECT * FROM UNNEST([
 ]);
 "
 
-bq_run_sql "Create raw_refunds (1 valid refund REF-001=\$10,000)" "
+bq_create_owned_table "raw_refunds" "Create raw_refunds (1 valid refund REF-001=\$10,000)" "
 CREATE OR REPLACE TABLE \`${PROJECT_ID}.${DATASET}.raw_refunds\` AS
 SELECT
   'REF-001' AS refund_id,
@@ -66,7 +148,7 @@ SELECT
   10000 AS refund_amount;
 "
 
-bq_run_sql "CTAS orders_gross (Gross Revenue = \$1,000,000)" "
+bq_create_owned_table "orders_gross" "CTAS orders_gross (Gross Revenue = \$1,000,000)" "
 CREATE OR REPLACE TABLE \`${PROJECT_ID}.${DATASET}.orders_gross\` AS
 SELECT
   order_id,
@@ -76,7 +158,7 @@ SELECT
 FROM \`${PROJECT_ID}.${DATASET}.raw_orders\`;
 "
 
-bq_run_sql "CTAS orders_net (Net Revenue = \$990,000)" "
+bq_create_owned_table "orders_net" "CTAS orders_net (Net Revenue = \$990,000)" "
 CREATE OR REPLACE TABLE \`${PROJECT_ID}.${DATASET}.orders_net\` AS
 SELECT
   o.order_id,
@@ -97,7 +179,7 @@ LEFT JOIN (
   ON o.order_id = r.order_id;
 "
 
-bq_run_sql "CTAS settlements (Settlement Amount = \$950,000)" "
+bq_create_owned_table "settlements" "CTAS settlements (Settlement Amount = \$950,000)" "
 CREATE OR REPLACE TABLE \`${PROJECT_ID}.${DATASET}.settlements\` AS
 SELECT
   order_id,
@@ -109,7 +191,7 @@ SELECT
 FROM \`${PROJECT_ID}.${DATASET}.orders_net\`;
 "
 
-bq_run_sql "Create isolated legacy table orders_ask_kevin (\$982,500, no lineage)" "
+bq_create_owned_table "orders_ask_kevin" "Create isolated legacy table orders_ask_kevin (\$982,500, no lineage)" "
 CREATE OR REPLACE TABLE \`${PROJECT_ID}.${DATASET}.orders_ask_kevin\` AS
 SELECT
   DATE_SUB(CURRENT_DATE(), INTERVAL 1 DAY) AS report_date,
@@ -117,7 +199,7 @@ SELECT
 "
 
 CTAS_DONE_TS="$(date +%s)"
-log_ok "All 6 BigQuery tables created."
+log_ok "All 6 BigQuery tables created and recorded in ownership manifest."
 
 if [[ "${DRY_RUN}" == "true" ]]; then
   log_info "[DRY-RUN] Skipping SQL reconciliation and Catalog/Lineage polling."
@@ -149,16 +231,7 @@ log_info "Reconciliation sums: gross=${GROSS_SUM}, net=${NET_SUM}, settlements=$
 log_ok "Reconciliation PASSED: \$1,000,000 / \$990,000 / \$950,000 / \$982,500."
 
 # 4. Poll Knowledge Catalog searchEntries until all 6 tables are indexed
-EXPECTED_TABLES=(
-  "raw_orders"
-  "raw_refunds"
-  "orders_gross"
-  "orders_net"
-  "settlements"
-  "orders_ask_kevin"
-)
-
-CATALOG_TIMEOUT=300
+CATALOG_TIMEOUT="${CATALOG_TIMEOUT:-300}"
 CATALOG_ELAPSED=""
 log_info "Polling Knowledge Catalog searchEntries until all 6 tables are indexed (timeout ${CATALOG_TIMEOUT}s)..."
 while true; do
@@ -197,9 +270,6 @@ while true; do
 done
 
 # 5. Poll Data Lineage searchLinks until settlements & orders_net upstream links surface
-# Note: On a brand-new GCP project, BigQuery -> Data Lineage propagation commonly takes
-# 15-20 minutes (official SLA: up to 30 min - 24 hrs). Keep default wait concise so
-# setup.sh can proceed to Phase 2 & 3; override via LINEAGE_TIMEOUT=1200 if desired.
 LINEAGE_TIMEOUT="${LINEAGE_TIMEOUT:-120}"
 LINEAGE_ELAPSED=""
 log_info "Polling Data Lineage API for settlements & orders_net upstream links (timeout ${LINEAGE_TIMEOUT}s)..."
