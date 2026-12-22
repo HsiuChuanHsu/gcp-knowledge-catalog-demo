@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Shared helper library for gcp-knowledge-catalog-demo scripts.
-# Always sourced by scripts; never mutates global `gcloud config`.
+# Always sourced by scripts; never mutates global `gcloud config` and never
+# implicitly adopts PROJECT_ID from `.env` or ambient shell environment.
 
 set -euo pipefail
 
@@ -8,9 +9,15 @@ set -euo pipefail
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${LIB_DIR}/../.." && pwd)"
 
-# Load .env if present (only fill variables not already set in the environment)
+# Track whether PROJECT_ID was set in ambient environment or `.env`
+AMBIENT_PROJECT_ID=""
+DOTENV_HAS_PROJECT_ID="false"
+
+# Load non-target defaults from .env if present.
+# SECURITY: Never load PROJECT_ID from .env; record if .env tried to set one.
 load_dotenv_defaults() {
   local env_file="${REPO_ROOT}/.env"
+  DOTENV_HAS_PROJECT_ID="false"
   if [[ -f "${env_file}" ]]; then
     while IFS= read -r line || [[ -n "${line}" ]]; do
       # Skip comments and empty lines
@@ -24,9 +31,19 @@ load_dotenv_defaults() {
         val="${val#\"}"
         val="${val%\'}"
         val="${val#\'}"
-        if [[ -z "${!key:-}" && -n "${val}" ]]; then
-          export "${key}=${val}"
+        if [[ "${key}" == "PROJECT_ID" ]]; then
+          if [[ -n "${val}" ]]; then
+            DOTENV_HAS_PROJECT_ID="true"
+          fi
+          continue
         fi
+        case "${key}" in
+          BILLING_ACCOUNT_ID|REGION|DATASET|VIEWER_EMAIL)
+            if [[ -z "${!key:-}" && -n "${val}" ]]; then
+              export "${key}=${val}"
+            fi
+            ;;
+        esac
       fi
     done < "${env_file}"
   fi
@@ -63,12 +80,35 @@ require_cmd() {
   done
 }
 
-# Defaults
+# Defaults — intentionally clears ambient PROJECT_ID so every script must receive
+# `--project-id` explicitly on CLI (or setup.sh generates a new ID when no ambient/.env ID exists).
 init_defaults() {
+  AMBIENT_PROJECT_ID="${PROJECT_ID:-}"
+  PROJECT_ID=""
+  CLI_PROJECT_ID=""
   load_dotenv_defaults
   export REGION="${REGION:-us-central1}"
   export DATASET="${DATASET:-ecommerce_demo}"
   export DRY_RUN="${DRY_RUN:-false}"
+  export REUSE_EXISTING_PROJECT="${REUSE_EXISTING_PROJECT:-false}"
+}
+
+# Refuse implicit PROJECT_ID from shell environment or .env when --project-id is omitted
+reject_implicit_project_id() {
+  if [[ -n "${AMBIENT_PROJECT_ID}" || "${DOTENV_HAS_PROJECT_ID}" == "true" ]]; then
+    die "Implicit PROJECT_ID from shell environment or .env is disabled for safety. Pass --project-id <id> explicitly on the CLI (with --reuse-existing-project if reusing an existing project), or unset/remove PROJECT_ID to create a brand-new demo project."
+  fi
+}
+
+# Enforce that --project-id was explicitly provided via CLI
+require_cli_project_id() {
+  if [[ -z "${CLI_PROJECT_ID:-}" ]]; then
+    if [[ -n "${AMBIENT_PROJECT_ID}" || "${DOTENV_HAS_PROJECT_ID}" == "true" ]]; then
+      die "Refusing implicit PROJECT_ID from shell environment or .env. Pass --project-id <id> explicitly on the CLI."
+    fi
+    die "--project-id <id> is required on the CLI."
+  fi
+  PROJECT_ID="${CLI_PROJECT_ID}"
 }
 
 generate_default_project_id() {
@@ -79,12 +119,6 @@ generate_default_project_id() {
     suffix="$(printf '%04x' $((RANDOM % 65536)))"
   fi
   echo "kc-demo-${date_str}-${suffix}"
-}
-
-require_project_id() {
-  if [[ -z "${PROJECT_ID:-}" ]]; then
-    die "PROJECT_ID is not set. Pass --project-id <id> or export PROJECT_ID."
-  fi
 }
 
 get_active_account() {
@@ -100,7 +134,13 @@ get_access_token() {
 
 get_project_number() {
   local pid="${1:-${PROJECT_ID}}"
-  gcloud projects describe "${pid}" --format="value(projectNumber)" 2>/dev/null
+  gcloud projects describe "${pid}" --format="value(projectNumber)" 2>/dev/null || true
+}
+
+get_project_label() {
+  local pid="$1"
+  local key="$2"
+  gcloud projects describe "${pid}" --format="value(labels.${key})" 2>/dev/null || true
 }
 
 detect_billing_account() {
@@ -196,3 +236,7 @@ wait_for_lro() {
     sleep 3
   done
 }
+
+# Load ownership manifest helpers
+# shellcheck source=ownership.sh
+source "${LIB_DIR}/ownership.sh"

@@ -10,10 +10,35 @@ source "${SCRIPT_DIR}/lib/common.sh"
 
 init_defaults
 require_cmd gcloud curl jq
-require_project_id
 
 ASPECT_TYPE_ID="${ASPECT_TYPE_ID:-data-governance}"
 TARGET_TABLE="${TARGET_TABLE:-orders_net}"
+
+usage() {
+  cat <<'EOF'
+Usage: ./scripts/demo_aspect_validation_error.sh --project-id <PROJECT_ID> [OPTIONS]
+
+Options:
+  --project-id <id>   Target GCP project ID (required via CLI; must have verified manifest)
+  --region <region>   Region (default: us-central1)
+  --dataset <name>    BigQuery dataset name (default: ecommerce_demo)
+  --dry-run           Print planned request without calling API
+  -h, --help          Show this help
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --project-id) CLI_PROJECT_ID="$2"; shift 2 ;;
+    --region)     REGION="$2"; shift 2 ;;
+    --dataset)    DATASET="$2"; shift 2 ;;
+    --dry-run)    DRY_RUN="true"; shift ;;
+    -h|--help)    usage; exit 0 ;;
+    *) die "Unknown argument: $1" ;;
+  esac
+done
+
+require_cli_project_id
 
 log_step "EP2 Negative Test: Schema Enforcement Check (pii_level='有點敏感')"
 
@@ -22,7 +47,11 @@ if [[ "${DRY_RUN}" == "true" ]]; then
   exit 0
 fi
 
-PROJECT_NUMBER="$(get_project_number "${PROJECT_ID}")"
+manifest_verify "${PROJECT_ID}" "${REGION}" "${DATASET}"
+manifest_owns_resource "${PROJECT_ID}" "tables" "${TARGET_TABLE}" "${PROJECT_ID}.${DATASET}.${TARGET_TABLE}" \
+  || die "Refusing to PATCH '${TARGET_TABLE}': table is not recorded as demo-owned in manifest."
+
+PROJECT_NUMBER="$(manifest_get "${PROJECT_ID}" '.project_number')"
 ASPECT_KEY="${PROJECT_NUMBER}.${REGION}.${ASPECT_TYPE_ID}"
 ENTRY_ID="bigquery.googleapis.com/projects/${PROJECT_ID}/datasets/${DATASET}/tables/${TARGET_TABLE}"
 PATCH_URL="https://dataplex.googleapis.com/v1/projects/${PROJECT_ID}/locations/${REGION}/entryGroups/@bigquery/entries/${ENTRY_ID}?updateMask=aspects"

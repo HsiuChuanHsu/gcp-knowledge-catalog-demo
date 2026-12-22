@@ -2,8 +2,8 @@
 # Smoke test Google Cloud Managed MCP servers (Streamable HTTP JSON-RPC):
 # - https://bigquery.googleapis.com/mcp
 # - https://dataplex.googleapis.com/mcp
-# Verifies HTTP 200 on initialize + tools/list, and runs sample search_entries /
-# lookup_context calls for orders_net on Dataplex MCP.
+# Verifies HTTP 200 on initialize + tools/list, and runs sample search_entries,
+# lookup_context, and lookup_entry calls for orders_net on Dataplex MCP.
 
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -12,12 +12,37 @@ source "${SCRIPT_DIR}/lib/common.sh"
 
 init_defaults
 require_cmd gcloud curl jq
-require_project_id
+
+usage() {
+  cat <<'EOF'
+Usage: ./scripts/verify_mcp.sh --project-id <PROJECT_ID> [OPTIONS]
+
+Options:
+  --project-id <id>   Target GCP project ID (required via CLI; never read from .env/shell)
+  --region <region>   Region (default: us-central1)
+  --dataset <name>    BigQuery dataset name (default: ecommerce_demo)
+  --dry-run           Print planned checks without calling MCP endpoints
+  -h, --help          Show this help
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --project-id) CLI_PROJECT_ID="$2"; shift 2 ;;
+    --region)     REGION="$2"; shift 2 ;;
+    --dataset)    DATASET="$2"; shift 2 ;;
+    --dry-run)    DRY_RUN="true"; shift ;;
+    -h|--help)    usage; exit 0 ;;
+    *) die "Unknown argument: $1" ;;
+  esac
+done
+
+require_cli_project_id
 
 log_step "Managed MCP Live Smoke Test (BigQuery + Knowledge Catalog/Dataplex)"
 
 if [[ "${DRY_RUN}" == "true" ]]; then
-  log_info "[DRY-RUN] Would test initialize, tools/list, search_entries, and lookup_context via Streamable HTTP."
+  log_info "[DRY-RUN] Would test initialize, tools/list, search_entries, lookup_context, and lookup_entry via Streamable HTTP."
   exit 0
 fi
 
@@ -105,7 +130,7 @@ LAST_MCP_TOOLS_JSON=""
 smoke_test_endpoint "BigQuery MCP" "https://bigquery.googleapis.com/mcp"
 smoke_test_endpoint "Dataplex (Knowledge Catalog) MCP" "https://dataplex.googleapis.com/mcp"
 
-# Test Dataplex MCP search_entries + lookup_context on orders_net
+# Test Dataplex MCP search_entries + lookup_context + lookup_entry on orders_net
 DP_ENDPOINT="https://dataplex.googleapis.com/mcp"
 DP_SID="${LAST_MCP_SID}"
 DP_TOOLS="${LAST_MCP_TOOLS_JSON}"
