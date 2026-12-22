@@ -3,7 +3,7 @@
 一鍵可重現的實戰示範環境，對應 YouTube 實測系列影片：
 **《同一天，怎麼有三個營收？3 集從零實測 GCP Knowledge Catalog》**
 
-本專案以極輕量 Serverless 資源（6 張微型 BigQuery 資料表 + Dataplex Knowledge Catalog 治理物件）完整演練從「資料血緣排查（EP1）」→「Schema 強制治理、商業詞彙表與 Profiling vs. Data Quality（EP2）」→「Data Product 與 Google Cloud Managed MCP A/B 實測（EP3）」。
+本專案以極輕量 Serverless 資源（6 張微型 BigQuery 資料表 + Dataplex Knowledge Catalog 治理物件）完整演練從「自動探索、技術 Metadata 與 Gemini 自動描述（Data Documentation）（EP1）」→「Data Lineage 血緣排查、Aspect Type 強制治理、商業詞彙表與 Profiling vs. Data Quality（EP2）」→「Data Product 與 Google Cloud Managed MCP A/B 實測（EP3）」。
 
 ---
 
@@ -141,10 +141,11 @@ bash tests/test_ownership_guards.sh
 
 | 驗證項目 | 實測結果 | 實測耗時 / 數值 | 錄影 / 實務建議 |
 |---|---|---|---|
-| **Phase 0 建專案 + 綁計費 + 開 API** | PASS | ~35 秒 | 務必在執行任何 BigQuery CTAS **之前**開啟 `datalineage.googleapis.com` |
+| **Phase 0 建專案 + 綁計費 + 開 API** | PASS | ~35 秒 | 務必在執行任何 BigQuery CTAS **之前**開啟 `datalineage.googleapis.com`；同時啟用 Gemini 自動描述所需之 `cloudaicompanion.googleapis.com` 與 `geminidataanalytics.googleapis.com` |
 | **Phase 1 6 張 BigQuery 表 + 對帳** | PASS | ~30 秒 | `$1,000,000` / `$990,000` / `$950,000` / `$982,500` 全數精準一致 |
 | **Knowledge Catalog 索引 6/6 張表** | PASS | **76 秒**（32 秒達 5/6，76 秒達 6/6） | 建表後等約 1～1.5 分鐘即可在 Catalog 搜尋全部資料表 |
-| **Data Lineage 血緣圖浮現** | PASS | **~17～18 分鐘**（`orders_net` 17.5 分、`settlements`/`orders_gross` 18 分） | 官方 SLA 為 30 分鐘～24 小時；**錄 EP1 血緣畫面建議提前 20～30 分鐘跑完 `setup.sh`** |
+| **EP1 Gemini Data Documentation Scan** | PASS | 建立 **~13 秒**，執行並發布 **76–90 秒** | 結果自動發布至 Catalog `descriptions`（`userManaged: false`）並同步產出推薦 SQL `queries` |
+| **Data Lineage 血緣圖浮現** | PASS | **~17～18 分鐘**（`orders_net` 17.5 分、`settlements`/`orders_gross` 18 分） | 官方 SLA 為 30 分鐘～24 小時；**錄 EP2 血緣畫面建議提前 20～30 分鐘跑完 `setup.sh`** |
 | **Phase 2 Aspect Type + 貼標 + 反例驗證** | PASS | ~25 秒 | `pii_level="有點敏感"` 立即被 API 退回 `HTTP 400 INVALID_ARGUMENT` |
 | **Phase 2 Glossary + 2 Terms + 欄位 EntryLink** | PASS | ~20 秒 | 成功透過 `entryLinks`（`definition`）直接將「淨營收」綁上 `orders_net.net_amount`、「結算款」綁上 `settlements.settlement_amount` |
 | **Phase 2 Data Profile Scan (`raw_refunds`)** | PASS | 建立 ~2 分鐘，執行 **11–12 秒** | `order_id.nullRatio = 0.5`（50%），樣本值同步發布至 Catalog |
@@ -168,6 +169,9 @@ bash tests/test_ownership_guards.sh
    - 若直接執行 `gcloud billing accounts list`，會依賴使用者全域預設專案並可能提示在無關專案開啟 `cloudbilling.googleapis.com`。本專案改用 Cloud Billing REST API（不帶 `X-Goog-User-Project`）偵測並綁定計費帳號，確保零干擾。
 6. **Data Products 目前為 REST API v1 支援（gcloud CLI 尚未收錄子指令）**
    - 在 gcloud SDK 582.0.0 中尚未提供 `gcloud dataplex data-products` 子指令，但 Dataplex REST API v1（`/v1/projects/{project}/locations/{location}/dataProducts` 與 `/dataAssets`）已完整可用，`04_mcp_and_product.sh` 已直接自動化建立。
+7. **Gemini 自動描述（Data Documentation Scan）的前置 API 與行為**
+   - 執行 `gcloud dataplex datascans create data-documentation` 前，專案必須同時啟用 `cloudaicompanion.googleapis.com`（Gemini for Google Cloud API）與 `geminidataanalytics.googleapis.com`（Gemini Data Analytics API），兩者均已納入 `scripts/00_init_project.sh`。
+   - 實測建立 Data Documentation Scan 約 **~13 秒**，執行並發布結果約 **76–90 秒**；完成後會自動將表與欄位說明發布至 Catalog 的 `descriptions`（標記為 `userManaged: false`）並產出參考查詢 `queries`。
 
 ---
 
