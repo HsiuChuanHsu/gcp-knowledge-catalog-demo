@@ -126,10 +126,14 @@ fi
 # 3. Enable required APIs (CRITICAL: datalineage.googleapis.com MUST be enabled BEFORE BigQuery CTAS!)
 # Note: As of gcloud SDK 582+, `gcloud beta services mcp enable` is a removed no-op;
 # enabling bigquery.googleapis.com and dataplex.googleapis.com enables their managed MCP endpoints directly.
+# cloudaicompanion.googleapis.com and geminidataanalytics.googleapis.com are required for
+# Knowledge Catalog Gemini auto-generated documentation (Data Documentation Scans).
 REQUIRED_APIS=(
   "bigquery.googleapis.com"
   "dataplex.googleapis.com"
   "datalineage.googleapis.com"
+  "cloudaicompanion.googleapis.com"
+  "geminidataanalytics.googleapis.com"
 )
 
 LINEAGE_ALREADY_ENABLED="false"
